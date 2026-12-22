@@ -321,13 +321,15 @@ fi
 #   Effort:  max high medium low normal                                 default medium
 #   Machine: n8server (+ n8s prod production)  → run on n8server
 #            n8bot    (+ bot andi andrea)      → run on n8bot
+#            n8farm   (+ farm)                 → run on n8farm
+#   Siri often writes a machine name as two words ("n8 farm", "Nate's farm"),
+#   so those are joined first.
 #
 # Routing is SYMMETRIC: whichever Mac receives the message, a machine token
-# naming the OTHER Mac forwards the launch there over SSH (passwordless both
-# ways). With no machine token the default is CC_DEFAULT_HOST (n8server), so a
+# naming ANOTHER Mac forwards the launch to that Mac's HTTP listener. With no machine token the default is CC_DEFAULT_HOST (n8server), so a
 # bare phrase opens on the always-on Mac. The project itself is still resolved
 # by infer_project.sh (Haiku) from arbitrary phrasing; only the closed sets
-# (2 Macs, 4 models) use the synonym table.
+# (3 Macs, 4 models) use the synonym table.
 #
 # NOTE: the bare word "server" is deliberately NOT a machine token — it would
 # collide with the scrape-server project. Only the tokens listed above route.
@@ -347,6 +349,9 @@ _self_host=$(printf '%s' "${CC_MACHINE_PREFIX:-$(hostname -s)}" | tr '[:upper:]'
 _target="${CC_DEFAULT_HOST:-n8server}"
 _project_phrase=""  # non-semantic words → fed to infer_project.sh
 
+phrase=$(printf '%s' "$phrase" \
+  | sed -E "s/(^|[[:space:]])([Nn]8|[Nn]ate|[Nn]ate['’]?s)[[:space:]-]+([Ff]arm|[Bb]ot)/\1n8\3/g")
+
 for _word in $phrase; do
   _word_l=$(printf '%s' "$_word" | tr '[:upper:]' '[:lower:]' | sed -E 's/[[:punct:]]+$//')
   case "$_word_l" in
@@ -357,11 +362,14 @@ for _word in $phrase; do
     high|medium|low|normal)       _effort="$_word_l" ;;
     n8server|n8s|prod|production) _target="n8server" ;;
     n8bot|bot|andi|andrea)        _target="n8bot" ;;
+    n8farm|farm)                  _target="n8farm" ;;
     *) _project_phrase="$_project_phrase $_word" ;;
   esac
 done
 
-_project_phrase=$(printf '%s' "$_project_phrase" | sed -E 's/^ +//; s/ +$//')
+# Drop the filler a machine name leaves behind ("api on n8farm" → "api").
+_project_phrase=$(printf '%s' "$_project_phrase" \
+  | sed -E 's/^ +//; s/ +$//; s/ +([Oo]n|[Ii]n)( +([Mm]y|[Tt]he))?$//')
 _target=$(printf '%s' "$_target" | tr '[:upper:]' '[:lower:]')
 
 # Build launch flags from extracted (or default) model and effort.
@@ -392,6 +400,7 @@ fi
 # Per-target listener URLs come from ~/.claude/.cc-remote-env:
 #   CC_N8SERVER_URL  (e.g. http://<n8server-tailscale-ip>:8923)
 #   CC_N8BOT_URL     (e.g. http://<n8bot-tailscale-ip>:8923)
+#   CC_N8FARM_URL    (e.g. http://<n8farm-tailscale-ip>:8923)
 #
 # The forwarded phrase carries an explicit machine token for the target so the
 # remote pins to itself and never bounces the launch back here (loop guard).
@@ -401,6 +410,7 @@ if [ "$_target" != "$_self_host" ]; then
   case "$_target" in
     n8server) _fwd_url="${CC_N8SERVER_URL:-}" ;;
     n8bot)    _fwd_url="${CC_N8BOT_URL:-}" ;;
+    n8farm)   _fwd_url="${CC_N8FARM_URL:-}" ;;
     *)        _fwd_url="" ;;
   esac
   if [ -z "$_fwd_url" ]; then
@@ -510,6 +520,15 @@ launch_macos() {
   # Build the shell command and hand it to osascript via argv so paths with
   # spaces don't need AppleScript-string escaping.
   local cmd="cd \"$path\" && \"$_claude_bin\" $CC_LAUNCH_FLAGS --remote-control \"$slug\""
+  # CC_TERMINAL_LAUNCH=open: hand Terminal a .command file instead of an
+  # AppleEvent. Sending AppleEvents from the background listener needs an
+  # Automation grant, which only a person at the screen can give.
+  if [ "${CC_TERMINAL_LAUNCH:-}" = "open" ]; then
+    "$PROJECT_DIR/bin/open_in_terminal.sh" "$cmd" >>"$LOG_FILE" 2>&1 \
+      || { log "ERROR: Terminal.app launch failed (open)"; return 1; }
+    log "launched (Terminal.app, open): slug=$slug claude=$_claude_bin"
+    return 0
+  fi
   osascript - "$cmd" <<'APPLESCRIPT'
 on run argv
   tell application "Terminal"

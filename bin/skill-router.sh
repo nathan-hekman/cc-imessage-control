@@ -306,10 +306,15 @@ _self_host=$(printf '%s' "${CC_MACHINE_PREFIX:-$(hostname -s)}" | tr '[:upper:]'
 _target="${CC_DEFAULT_HOST:-n8server}"
 _skill_phrase=""
 
+# Join two-word machine names first ("n8 farm"); see claude-router.sh.
+phrase_norm=$(printf '%s' "$phrase_norm" \
+  | sed -E "s/(^| )(n8|nate|nate['’]?s)[ -]+(farm|bot)/\1n8\3/g")
+
 for _word in $phrase_norm; do
   case "$_word" in
     n8server|n8s|prod|production) _target="n8server" ;;
     n8bot|bot|andi|andrea)        _target="n8bot" ;;
+    n8farm|farm)                  _target="n8farm" ;;
     *) _skill_phrase="$_skill_phrase $_word" ;;
   esac
 done
@@ -326,6 +331,7 @@ if [ "$_target" != "$_self_host" ] && [ "$MATCH_ONLY" -eq 0 ] && [ "$DRY_RUN" -e
   case "$_target" in
     n8server) _fwd_url="${CC_N8SERVER_URL:-}" ;;
     n8bot)    _fwd_url="${CC_N8BOT_URL:-}" ;;
+    n8farm)   _fwd_url="${CC_N8FARM_URL:-}" ;;
     *)        _fwd_url="" ;;
   esac
   if [ -z "$_fwd_url" ]; then
@@ -459,6 +465,15 @@ launch_macos() {
   # Build the shell command and hand it to osascript via argv so paths with
   # spaces don't need AppleScript-string escaping.
   local cmd="cd \"$project_dir\" && \"$_claude_bin\" $CC_LAUNCH_FLAGS --remote-control \"$slug\" \"/$match\""
+  # CC_TERMINAL_LAUNCH=open: hand Terminal a .command file instead of an
+  # AppleEvent. Sending AppleEvents from the background listener needs an
+  # Automation grant, which only a person at the screen can give.
+  if [ "${CC_TERMINAL_LAUNCH:-}" = "open" ]; then
+    "$PROJECT_DIR/bin/open_in_terminal.sh" "$cmd" >>"$LOG_FILE" 2>&1 \
+      || { log "ERROR: Terminal.app launch failed (open)"; return 1; }
+    log "launched (Terminal.app, open): slug=$slug claude=$_claude_bin"
+    return 0
+  fi
   osascript - "$cmd" <<'APPLESCRIPT'
 on run argv
   tell application "Terminal"
